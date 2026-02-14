@@ -1,0 +1,200 @@
+# Default configuration for EnCodec Compression Training
+# Based on AudioCraft's CompressionSolver defaults
+
+# =============================================================================
+# Model Architecture
+# =============================================================================
+model:
+  # Compression model type
+  compression_model: encodec
+  autoencoder: seanet
+  quantizer: rvq
+
+  # Audio parameters (MUST be set)
+  sample_rate: 32000
+  channels: 1
+  causal: false
+  renormalize: false
+
+  # SEANet Encoder/Decoder
+  seanet:
+    dimension: 128          # Latent representation dimension
+    n_filters: 32           # Base convolution filter count
+    n_residual_layers: 1    # Residual blocks per downsampling stage
+    ratios: [8, 5, 4, 2]   # Downsampling ratios (total stride = 320)
+    activation: ELU
+    activation_params:
+      alpha: 1.0
+    norm: weight_norm
+    kernel_size: 7
+    last_kernel_size: 7
+    residual_kernel_size: 3
+    dilation_base: 2
+    pad_mode: reflect
+    true_skip: true
+    compress: 2
+    lstm: 2                 # LSTM layers at bottleneck
+    disable_norm_outer_blocks: 0
+    # Decoder-specific
+    decoder:
+      trim_right_ratio: 1.0
+      final_activation: null
+
+  # Residual Vector Quantizer
+  rvq:
+    n_q: 8                  # Number of codebooks
+    bins: 1024              # Codebook size (vocabulary per codebook)
+    decay: 0.99             # EMA decay for codebook updates
+    kmeans_init: true       # Initialize codebooks with k-means
+    kmeans_iters: 50        # K-means initialization iterations
+    threshold_ema_dead_code: 2.0  # Dead code replacement threshold
+    orthogonal_reg_weight: 0.0
+    orthogonal_reg_active_codes_only: false
+    q_dropout: false        # Random quantizer dropout during training
+
+# =============================================================================
+# Training
+# =============================================================================
+training:
+  epochs: 200
+  updates_per_epoch: 2000
+  batch_size: 64
+  segment_duration: 1.0     # Audio segment length in seconds
+
+  # Optimizer
+  optimizer: adam
+  lr: 3.0e-4
+  betas: [0.5, 0.9]
+  weight_decay: 0.0
+  max_norm: 0.0             # Gradient clipping (0 = disabled)
+
+  # EMA (Exponential Moving Average)
+  ema:
+    use: true
+    decay: 0.99
+
+  # Learning rate scheduler
+  lr_scheduler: null        # Options: step, cosine, exponential, null
+
+# =============================================================================
+# Losses
+# =============================================================================
+losses:
+  # Loss weights (0.0 = informational only, not used in backward pass)
+  weights:
+    l1: 0.1                 # L1 time-domain reconstruction
+    msspec: 2.0             # Multi-scale mel spectrogram
+    mel: 0.0                # Single-scale mel spectrogram (disabled)
+    sisnr: 0.0              # Scale-invariant SNR (disabled)
+    adv: 4.0                # Adversarial loss
+    feat: 4.0               # Feature matching loss
+
+  # Gradient balancer
+  balancer:
+    balance_grads: true
+    total_norm: 1.0
+    ema_decay: 0.999
+    per_batch_item: true
+    epsilon: 1.0e-12
+
+  # Multi-scale mel spectrogram loss
+  msspec:
+    sample_rate: ${model.sample_rate}
+    range_start: 6          # Min FFT size = 2^6 = 64
+    range_end: 11           # Max FFT size = 2^10 = 1024
+    n_mels: 64
+    f_min: 0.0
+    normalized: false
+    alphas: true
+
+  # Single mel spectrogram loss
+  mel:
+    sample_rate: ${model.sample_rate}
+    n_fft: 1024
+    hop_length: 256
+    n_mels: 64
+    f_min: 64.0
+    normalized: false
+    floor_level: 1.0e-5
+
+  # SI-SNR loss
+  sisnr:
+    sample_rate: ${model.sample_rate}
+    segment: 5.0
+    overlap: 0.5
+
+# =============================================================================
+# Adversarial Training
+# =============================================================================
+adversarial:
+  adversaries:
+    - msstftd                # Multi-Scale STFT Discriminator
+  adv_loss: hinge            # Loss type: hinge, mse, hinge2
+  feat_loss: l1              # Feature matching loss
+  every: 1                   # Train discriminator every N steps
+
+  # MS-STFT Discriminator
+  msstftd:
+    filters: 32
+    in_channels: 1
+    out_channels: 1
+    n_ffts: [1024, 2048, 512, 256, 128]
+    hop_lengths: [256, 512, 128, 64, 32]
+    win_lengths: [1024, 2048, 512, 256, 128]
+    norm: weight_norm
+    activation: LeakyReLU
+    activation_params:
+      negative_slope: 0.2
+
+# =============================================================================
+# Dataset
+# =============================================================================
+dataset:
+  sample_rate: ${model.sample_rate}
+  channels: ${model.channels}
+  segment_duration: ${training.segment_duration}
+  num_samples:
+    train: 500000
+    valid: 10000
+    evaluate: 5000
+    generate: 50
+  min_segment_ratio: 0.5
+  shuffle: true
+  pad: true
+  sample_on_duration: true
+  sample_on_weight: true
+
+  # Paths (set these to your data directories)
+  train_path: null           # Path to training data manifest
+  valid_path: null           # Path to validation data manifest
+  evaluate_path: null        # Path to evaluation data manifest
+  generate_path: null        # Path to generation data manifest
+
+# =============================================================================
+# Evaluation
+# =============================================================================
+evaluation:
+  every: 10                  # Evaluate every N epochs
+  metrics:
+    sisnr: true              # Scale-Invariant Signal-to-Noise Ratio
+    visqol: false            # ViSQOL (requires external binary)
+  visqol:
+    bin: null                # Path to ViSQOL binary
+    mode: audio
+    model: libsvm_nu_svr_model.txt
+
+# =============================================================================
+# Checkpointing
+# =============================================================================
+checkpoint:
+  save_every: 10             # Save checkpoint every N epochs
+  keep_last: 5               # Keep last N checkpoints
+  save_best: true            # Save best model by validation loss
+  output_dir: ./outputs      # Checkpoint output directory
+
+# =============================================================================
+# Logging
+# =============================================================================
+logging:
+  log_every: 10              # Log metrics every N steps
+  level: INFO
